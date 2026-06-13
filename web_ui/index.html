@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Contract Risk Analyzer</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #f8f9fa;
+            color: #1a1a2e;
+            min-height: 100vh;
+        }
+
+        .container {
+            max-width: 960px;
+            margin: 0 auto;
+            padding: 2rem 1.5rem;
+        }
+
+        header {
+            text-align: center;
+            margin-bottom: 2rem;
+        }
+
+        header h1 {
+            font-size: 1.75rem;
+            font-weight: 700;
+            color: #1a1a2e;
+            margin-bottom: 0.25rem;
+        }
+
+        header p {
+            color: #6c757d;
+            font-size: 0.95rem;
+        }
+
+        /* Upload area */
+        .upload-area {
+            border: 2px dashed #cbd5e0;
+            border-radius: 12px;
+            padding: 3rem 2rem;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.2s;
+            background: white;
+            margin-bottom: 1.5rem;
+        }
+
+        .upload-area:hover, .upload-area.dragover {
+            border-color: #4361ee;
+            background: #f0f4ff;
+        }
+
+        .upload-area svg {
+            width: 48px;
+            height: 48px;
+            color: #4361ee;
+            margin-bottom: 1rem;
+        }
+
+        .upload-area h3 {
+            font-size: 1.1rem;
+            margin-bottom: 0.5rem;
+        }
+
+        .upload-area p {
+            color: #6c757d;
+            font-size: 0.875rem;
+        }
+
+        /* Controls */
+        .controls {
+            display: flex;
+            gap: 1rem;
+            align-items: center;
+            margin-bottom: 1.5rem;
+            flex-wrap: wrap;
+        }
+
+        .controls select {
+            padding: 0.5rem 1rem;
+            border: 1px solid #dee2e6;
+            border-radius: 6px;
+            font-size: 0.9rem;
+            background: white;
+        }
+
+        .controls button {
+            padding: 0.6rem 1.5rem;
+            background: #4361ee;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            font-size: 0.9rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+
+        .controls button:hover { background: #3a56d4; }
+        .controls button:disabled { background: #a0aec0; cursor: not-allowed; }
+
+        .file-info {
+            font-size: 0.875rem;
+            color: #495057;
+            background: #e9ecef;
+            padding: 0.4rem 0.8rem;
+            border-radius: 4px;
+        }
+
+        /* Loading */
+        .loading {
+            display: none;
+            text-align: center;
+            padding: 2rem;
+        }
+
+        .loading.active { display: block; }
+
+        .spinner {
+            width: 40px;
+            height: 40px;
+            border: 4px solid #e9ecef;
+            border-top-color: #4361ee;
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+            margin: 0 auto 1rem;
+        }
+
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        /* Results */
+        .results {
+            display: none;
+            background: white;
+            border-radius: 12px;
+            padding: 2rem;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        }
+
+        .results.active { display: block; }
+
+        .risk-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 1.5rem;
+            padding-bottom: 1rem;
+            border-bottom: 1px solid #e9ecef;
+        }
+
+        .risk-score {
+            font-size: 2.5rem;
+            font-weight: 800;
+        }
+
+        .risk-score.critical { color: #dc3545; }
+        .risk-score.high { color: #fd7e14; }
+        .risk-score.medium { color: #ffc107; }
+        .risk-score.low { color: #28a745; }
+
+        .risk-badge {
+            padding: 0.3rem 0.8rem;
+            border-radius: 20px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            text-transform: uppercase;
+        }
+
+        .risk-badge.critical { background: #f8d7da; color: #842029; }
+        .risk-badge.high { background: #fff3cd; color: #664d03; }
+        .risk-badge.medium { background: #fff9e6; color: #856404; }
+        .risk-badge.low { background: #d1e7dd; color: #0f5132; }
+
+        .section-title {
+            font-size: 1rem;
+            font-weight: 600;
+            margin: 1.5rem 0 0.75rem;
+            color: #1a1a2e;
+        }
+
+        .issue-list { list-style: none; }
+
+        .issue-item {
+            padding: 0.75rem 1rem;
+            border-left: 3px solid #dee2e6;
+            margin-bottom: 0.5rem;
+            background: #f8f9fa;
+            border-radius: 0 6px 6px 0;
+        }
+
+        .issue-item.critical { border-left-color: #dc3545; }
+        .issue-item.high { border-left-color: #fd7e14; }
+        .issue-item.medium { border-left-color: #ffc107; }
+        .issue-item.low { border-left-color: #28a745; }
+
+        .issue-severity {
+            font-size: 0.7rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            margin-bottom: 0.25rem;
+        }
+
+        .issue-desc { font-size: 0.875rem; color: #495057; }
+        .issue-rec { font-size: 0.8rem; color: #6c757d; margin-top: 0.25rem; font-style: italic; }
+
+        .summary-box {
+            background: #f0f4ff;
+            border-radius: 8px;
+            padding: 1rem;
+            margin-top: 1rem;
+            font-size: 0.9rem;
+            color: #1a1a2e;
+        }
+
+        /* Error */
+        .error {
+            display: none;
+            background: #f8d7da;
+            color: #842029;
+            padding: 1rem;
+            border-radius: 8px;
+            margin-bottom: 1rem;
+        }
+
+        .error.active { display: block; }
+
+        /* Config panel */
+        .config-panel {
+            background: white;
+            border-radius: 8px;
+            padding: 1rem;
+            margin-bottom: 1.5rem;
+            border: 1px solid #e9ecef;
+        }
+
+        .config-panel label {
+            font-size: 0.8rem;
+            font-weight: 600;
+            color: #6c757d;
+            display: block;
+            margin-bottom: 0.25rem;
+        }
+
+        .config-panel input {
+            width: 100%;
+            padding: 0.5rem;
+            border: 1px solid #dee2e6;
+            border-radius: 4px;
+            font-size: 0.85rem;
+            font-family: monospace;
+        }
+
+        /* Responsive */
+        @media (max-width: 600px) {
+            .controls { flex-direction: column; align-items: stretch; }
+            .risk-header { flex-direction: column; gap: 0.5rem; }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Contract Risk Analyzer</h1>
+            <p>Upload a contract document (PDF, DOCX, or TXT) for automated risk detection</p>
+        </header>
+
+        <!-- API Config -->
+        <div class="config-panel">
+            <label for="api-url">API Endpoint</label>
+            <input type="text" id="api-url" value="http://aeaac719310e342aab2f3af4b86ec8ab-1681737310.eu-north-1.elb.amazonaws.com:8000/mcp" placeholder="https://your-api.execute-api.eu-north-1.amazonaws.com/prod/analyze">
+            <label for="api-key" style="margin-top:0.5rem">API Key</label>
+            <input type="password" id="api-key" value="contract-analyzer-2024-secure-key" placeholder="Your API key">
+        </div>
+
+        <!-- Upload Area -->
+        <div class="upload-area" id="upload-area">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 16v-8m0 0l-3 3m3-3l3 3M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5"/>
+            </svg>
+            <h3>Drop your contract here</h3>
+            <p>or click to browse — PDF, DOCX, TXT (max 10MB)</p>
+            <input type="file" id="file-input" accept=".pdf,.docx,.doc,.txt,.md" hidden>
+        </div>
+
+        <!-- Controls -->
+        <div class="controls">
+            <select id="contract-type">
+                <option value="general">General Contract</option>
+                <option value="vendor">Vendor Agreement</option>
+                <option value="saas">SaaS / Service Agreement</option>
+                <option value="nda">NDA</option>
+                <option value="employment">Employment Contract</option>
+                <option value="lease">Lease Agreement</option>
+            </select>
+            <select id="analysis-mode">
+                <option value="quick">⚡ Quick Scan (rules only)</option>
+                <option value="deep" selected>🧠 Deep Analysis (AI + rules)</option>
+            </select>
+            <span class="file-info" id="file-info" style="display:none"></span>
+            <button id="analyze-btn" disabled>Analyze Risk</button>
+        </div>
+
+        <!-- Error -->
+        <div class="error" id="error-box"></div>
+
+        <!-- Loading -->
+        <div class="loading" id="loading">
+            <div class="spinner"></div>
+            <p id="loading-text">Analyzing contract for risks...</p>
+        </div>
+
+        <!-- Results -->
+        <div class="results" id="results">
+            <div class="risk-header">
+                <div>
+                    <span class="risk-score" id="risk-score">0</span>
+                    <span style="font-size:1rem;color:#6c757d">/100</span>
+                </div>
+                <div style="text-align:right">
+                    <span class="risk-badge" id="risk-badge">LOW</span>
+                    <div style="font-size:0.7rem;color:#6c757d;margin-top:0.25rem" id="analysis-mode-label"></div>
+                </div>
+            </div>
+
+            <div class="summary-box" id="summary-text"></div>
+
+            <!-- AI Assessment (deep mode only) -->
+            <div id="ai-section" style="display:none">
+                <h4 class="section-title">🧠 AI Assessment</h4>
+                <div class="summary-box" id="ai-assessment" style="background:#f0fff4"></div>
+
+                <h4 class="section-title" id="ai-findings-title">AI-Detected Risks</h4>
+                <ul class="issue-list" id="ai-findings-list"></ul>
+
+                <h4 class="section-title">Negotiation Priorities</h4>
+                <ol id="negotiation-list" style="padding-left:1.5rem;font-size:0.875rem;color:#495057"></ol>
+            </div>
+
+            <h4 class="section-title" id="flagged-title">Flagged Clauses (Pattern Match)</h4>
+            <ul class="issue-list" id="flagged-list"></ul>
+
+            <h4 class="section-title" id="missing-title">Missing Protections</h4>
+            <ul class="issue-list" id="missing-list"></ul>
+        </div>
+    </div>
+
+    <script>
+        const uploadArea = document.getElementById('upload-area');
+        const fileInput = document.getElementById('file-input');
+        const analyzeBtn = document.getElementById('analyze-btn');
+        const fileInfo = document.getElementById('file-info');
+        const loading = document.getElementById('loading');
+        const results = document.getElementById('results');
+        const errorBox = document.getElementById('error-box');
+
+        let selectedFile = null;
+
+        // Drag and drop
+        uploadArea.addEventListener('click', () => fileInput.click());
+        uploadArea.addEventListener('dragover', (e) => { e.preventDefault(); uploadArea.classList.add('dragover'); });
+        uploadArea.addEventListener('dragleave', () => uploadArea.classList.remove('dragover'));
+        uploadArea.addEventListener('drop', (e) => {
+            e.preventDefault();
+            uploadArea.classList.remove('dragover');
+            if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
+        });
+        fileInput.addEventListener('change', (e) => { if (e.target.files.length) handleFile(e.target.files[0]); });
+
+        function handleFile(file) {
+            const ext = file.name.split('.').pop().toLowerCase();
+            if (!['pdf', 'docx', 'doc', 'txt', 'md'].includes(ext)) {
+                showError('Unsupported file type. Please upload PDF, DOCX, or TXT.');
+                return;
+            }
+            if (file.size > 10 * 1024 * 1024) {
+                showError('File too large. Maximum size is 10MB.');
+                return;
+            }
+            selectedFile = file;
+            fileInfo.textContent = `${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+            fileInfo.style.display = 'inline-block';
+            analyzeBtn.disabled = false;
+            hideError();
+            results.classList.remove('active');
+        }
+
+        analyzeBtn.addEventListener('click', analyzeContract);
+
+        async function analyzeContract() {
+            if (!selectedFile) return;
+
+            const apiUrl = document.getElementById('api-url').value.trim();
+            if (!apiUrl) { showError('Please set the API endpoint URL.'); return; }
+
+            hideError();
+            results.classList.remove('active');
+            loading.classList.add('active');
+            analyzeBtn.disabled = true;
+
+            try {
+                const ext = selectedFile.name.split('.').pop().toLowerCase();
+                let content;
+                let encoding;
+
+                if (['txt', 'md', 'text'].includes(ext)) {
+                    content = await selectedFile.text();
+                    encoding = 'text';
+                } else {
+                    const buffer = await selectedFile.arrayBuffer();
+                    const bytes = new Uint8Array(buffer);
+                    // Encode in chunks to avoid stack overflow on large files
+                    let binary = '';
+                    const chunkSize = 8192;
+                    for (let i = 0; i < bytes.length; i += chunkSize) {
+                        const chunk = bytes.subarray(i, i + chunkSize);
+                        binary += String.fromCharCode.apply(null, chunk);
+                    }
+                    content = btoa(binary);
+                    encoding = 'base64';
+                }
+
+                const contractType = document.getElementById('contract-type').value;
+
+                // Determine if hitting MCP directly or API Gateway
+                if (apiUrl.includes('/mcp')) {
+                    // Direct MCP call — two-step: parse then analyze
+                    await analyzeMCPDirect(apiUrl, content, encoding, contractType);
+                } else {
+                    // API Gateway call
+                    await analyzeViaAPI(apiUrl, content, contractType);
+                }
+            } catch (err) {
+                showError(`Analysis failed: ${err.message}`);
+            } finally {
+                loading.classList.remove('active');
+                analyzeBtn.disabled = false;
+            }
+        }
+
+        async function analyzeMCPDirect(mcpUrl, content, encoding, contractType) {
+            const mode = document.getElementById('analysis-mode').value;
+            const loadingText = document.getElementById('loading-text');
+
+            // Step 1: Parse document
+            loadingText.textContent = 'Parsing document...';
+            const parseResult = await callMCPTool(mcpUrl, 'parse_document', {
+                content: content,
+                filename: selectedFile.name,
+                encoding: encoding,
+            });
+
+            const parseData = JSON.parse(parseResult);
+            if (parseData.status === 'error') throw new Error(parseData.error);
+
+            // Step 2: Analyze risk (quick or deep)
+            const toolName = mode === 'deep' ? 'deep_analyze_contract' : 'analyze_contract_risk';
+            loadingText.textContent = mode === 'deep'
+                ? 'Running AI-powered deep analysis (may take a few seconds)...'
+                : 'Running quick pattern scan...';
+
+            const riskResult = await callMCPTool(mcpUrl, toolName, {
+                contract_text: parseData.extracted_text,
+                contract_type: contractType,
+            });
+
+            const riskData = JSON.parse(riskResult);
+            displayResults(riskData, mode);
+        }
+
+        async function callMCPTool(url, toolName, args) {
+            const apiKey = document.getElementById('api-key').value.trim();
+            const resp = await fetch(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json, text/event-stream',
+                    'X-API-Key': apiKey,
+                },
+                body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 1,
+                    method: 'tools/call',
+                    params: { name: toolName, arguments: args }
+                }),
+            });
+
+            if (resp.status === 401) throw new Error('Invalid API key. Check your key and try again.');
+            if (resp.status === 429) throw new Error('Rate limit exceeded. Wait a minute and try again.');
+            if (!resp.ok) throw new Error(`MCP server returned ${resp.status}`);
+
+            // Handle SSE response format
+            const text = await resp.text();
+            const lines = text.split('\n');
+            for (const line of lines) {
+                if (line.startsWith('data: ')) {
+                    const data = JSON.parse(line.slice(6));
+                    if (data.result && data.result.content && data.result.content[0]) {
+                        return data.result.content[0].text;
+                    }
+                }
+            }
+            // Fallback: try parsing as direct JSON
+            const data = JSON.parse(text);
+            if (data.result && data.result.content && data.result.content[0]) {
+                return data.result.content[0].text;
+            }
+            throw new Error('Unexpected MCP response format');
+        }
+
+        async function analyzeViaAPI(apiUrl, content, contractType) {
+            const mode = document.getElementById('analysis-mode').value;
+            const resp = await fetch(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    filename: selectedFile.name,
+                    content: content,
+                    contract_type: contractType,
+                    analysis_mode: mode,
+                }),
+            });
+
+            if (!resp.ok) {
+                const err = await resp.json().catch(() => ({}));
+                throw new Error(err.error || `API returned ${resp.status}`);
+            }
+
+            const data = await resp.json();
+            displayResults(data.risk_analysis || data, mode);
+        }
+
+        function displayResults(data, mode) {
+            // Score
+            const scoreEl = document.getElementById('risk-score');
+            const badgeEl = document.getElementById('risk-badge');
+            scoreEl.textContent = data.risk_score;
+            scoreEl.className = `risk-score ${data.risk_level}`;
+            badgeEl.textContent = data.risk_level.toUpperCase();
+            badgeEl.className = `risk-badge ${data.risk_level}`;
+
+            // Mode label
+            const modeLabel = document.getElementById('analysis-mode-label');
+            if (data.analysis_mode === 'hybrid') {
+                modeLabel.textContent = `🧠 Hybrid (Rules: ${data.rule_based?.score || '?'} + AI: ${data.ai_analysis?.score || '?'})`;
+            } else {
+                modeLabel.textContent = '⚡ Rule-based scan';
+            }
+
+            // Summary
+            document.getElementById('summary-text').textContent = data.summary || '';
+
+            // AI section (deep mode only)
+            const aiSection = document.getElementById('ai-section');
+            if (data.analysis_mode === 'hybrid' && data.ai_analysis && !data.ai_analysis.error) {
+                aiSection.style.display = 'block';
+                const ai = data.ai_analysis;
+
+                // Assessment
+                document.getElementById('ai-assessment').textContent = ai.overall_assessment || '';
+
+                // AI findings
+                const aiList = document.getElementById('ai-findings-list');
+                aiList.innerHTML = '';
+                (ai.findings || []).forEach(f => {
+                    aiList.innerHTML += `
+                        <li class="issue-item ${f.severity}">
+                            <div class="issue-severity">${f.severity} — ${f.category || ''}</div>
+                            <div class="issue-desc">${f.description}</div>
+                            ${f.clause_excerpt ? `<div class="issue-rec" style="font-style:normal;color:#495057">"${f.clause_excerpt}"</div>` : ''}
+                            <div class="issue-rec">→ ${f.recommendation}</div>
+                        </li>`;
+                });
+                document.getElementById('ai-findings-title').textContent =
+                    `AI-Detected Risks (${(ai.findings || []).length})`;
+
+                // Negotiation priorities
+                const negList = document.getElementById('negotiation-list');
+                negList.innerHTML = '';
+                (ai.negotiation_priorities || []).forEach(p => {
+                    negList.innerHTML += `<li>${p}</li>`;
+                });
+            } else {
+                aiSection.style.display = 'none';
+            }
+
+            // Flagged clauses (from rule_based in hybrid, or direct in quick)
+            const flaggedSource = data.rule_based?.flagged_clauses || data.flagged_clauses || [];
+            const flaggedList = document.getElementById('flagged-list');
+            flaggedList.innerHTML = '';
+            flaggedSource.forEach(c => {
+                flaggedList.innerHTML += `
+                    <li class="issue-item ${c.severity}">
+                        <div class="issue-severity" style="color:inherit">${c.severity}</div>
+                        <div class="issue-desc">${c.description}</div>
+                        <div class="issue-rec">→ ${c.recommendation}</div>
+                    </li>`;
+            });
+            document.getElementById('flagged-title').textContent =
+                `Flagged Clauses — Pattern Match (${flaggedSource.length})`;
+
+            // Missing protections
+            const missingSource = data.rule_based?.missing_protections || data.missing_protections || [];
+            const missingList = document.getElementById('missing-list');
+            missingList.innerHTML = '';
+            missingSource.forEach(m => {
+                missingList.innerHTML += `
+                    <li class="issue-item ${m.severity}">
+                        <div class="issue-severity" style="color:inherit">${m.severity}</div>
+                        <div class="issue-desc">${m.description}</div>
+                        <div class="issue-rec">→ ${m.recommendation}</div>
+                    </li>`;
+            });
+            document.getElementById('missing-title').textContent =
+                `Missing Protections (${missingSource.length})`;
+
+            results.classList.add('active');
+        }
+
+        function showError(msg) { errorBox.textContent = msg; errorBox.classList.add('active'); }
+        function hideError() { errorBox.classList.remove('active'); }
+    </script>
+</body>
+</html>

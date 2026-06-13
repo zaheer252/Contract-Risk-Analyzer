@@ -1,0 +1,207 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bedrock-agentcore
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mcp-server-config
+  namespace: bedrock-agentcore
+data:
+  AWS_REGION: "eu-north-1"
+  AWS_DEFAULT_REGION: "eu-north-1"
+  LOG_LEVEL: "INFO"
+  BEDROCK_MODEL_ID: "eu.amazon.nova-pro-v1:0"
+  API_KEY: "contract-analyzer-2024-secure-key"
+  ALLOWED_ORIGINS: "http://contract-analyzer-ui-715840489033.s3-website.eu-north-1.amazonaws.com,http://localhost:3000,http://localhost:8080"
+  RATE_LIMIT: "30"
+  DYNAMODB_TABLE: "contract-risk-analyses"
+  DYNAMODB_ENABLED: "true"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-server
+  namespace: bedrock-agentcore
+  labels:
+    app: mcp-server
+    component: bedrock-agentcore
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: mcp-server
+  template:
+    metadata:
+      labels:
+        app: mcp-server
+        component: bedrock-agentcore
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: mcp-server
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+      - name: mcp-server
+        image: 715840489033.dkr.ecr.eu-north-1.amazonaws.com/legal-doc-analyzer:latest
+        imagePullPolicy: Always
+        ports:
+        - name: http
+          containerPort: 8000
+          protocol: TCP
+        env:
+        - name: AWS_REGION
+          valueFrom:
+            configMapKeyRef:
+              name: mcp-server-config
+              key: AWS_REGION
+        - name: AWS_DEFAULT_REGION
+          valueFrom:
+            configMapKeyRef:
+              name: mcp-server-config
+              key: AWS_DEFAULT_REGION
+        - name: LOG_LEVEL
+          valueFrom:
+            configMapKeyRef:
+              name: mcp-server-config
+              key: LOG_LEVEL
+        - name: BEDROCK_MODEL_ID
+          valueFrom:
+            configMapKeyRef:
+              name: mcp-server-config
+              key: BEDROCK_MODEL_ID
+        - name: API_KEY
+          valueFrom:
+            configMapKeyRef:
+              name: mcp-server-config
+              key: API_KEY
+        - name: ALLOWED_ORIGINS
+          valueFrom:
+            configMapKeyRef:
+              name: mcp-server-config
+              key: ALLOWED_ORIGINS
+        - name: RATE_LIMIT
+          valueFrom:
+            configMapKeyRef:
+              name: mcp-server-config
+              key: RATE_LIMIT
+        - name: DYNAMODB_TABLE
+          valueFrom:
+            configMapKeyRef:
+              name: mcp-server-config
+              key: DYNAMODB_TABLE
+        - name: DYNAMODB_ENABLED
+          valueFrom:
+            configMapKeyRef:
+              name: mcp-server-config
+              key: DYNAMODB_ENABLED
+        livenessProbe:
+          tcpSocket:
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          tcpSocket:
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 2
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app
+                  operator: In
+                  values:
+                  - mcp-server
+              topologyKey: kubernetes.io/hostname
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-server
+  namespace: bedrock-agentcore
+  labels:
+    app: mcp-server
+    component: bedrock-agentcore
+spec:
+  type: LoadBalancer
+  selector:
+    app: mcp-server
+  ports:
+  - name: http
+    port: 8000
+    targetPort: http
+    protocol: TCP
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: mcp-server-hpa
+  namespace: bedrock-agentcore
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: mcp-server
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mcp-server
+  namespace: bedrock-agentcore
+  labels:
+    app: mcp-server
+    component: bedrock-agentcore

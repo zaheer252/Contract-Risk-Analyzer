@@ -1,0 +1,337 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Standalone SES Email Ingestion Stack for Contract Risk Analyzer.
+  Provisions SES receipt rules, S3 email storage, Lambda processing function,
+  IAM role, dead-letter queue, and CloudWatch log group.
+  Fully self-contained — no dependencies on other project stacks.
+
+# =============================================================================
+# Parameters
+# =============================================================================
+Parameters:
+  EmailDomain:
+    Type: String
+    Default: cloudageglobal.com
+    AllowedPattern: '.+\..+'
+    ConstraintDescription: Domain must contain at least one period (e.g., example.com)
+    Description: The domain for receiving emails (must be verified in SES)
+
+  EmailRecipient:
+    Type: String
+    Default: contracts
+    Description: The local part of the email address to receive contracts
+
+  McpEndpoint:
+    Type: String
+    Default: http://aeaac719310e342aab2f3af4b86ec8ab-1681737310.eu-north-1.elb.amazonaws.com:8000/mcp
+    Description: URL of the MCP server endpoint for contract analysis
+
+  ReplyFromAddress:
+    Type: String
+    Default: contracts@cloudageglobal.com
+    Description: The email address used as the From address in reply emails
+
+  CreateSESIdentity:
+    Type: String
+    Default: 'true'
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Description: Set to 'false' if the SES domain identity already exists in the account
+
+  CreateReceiptRuleSet:
+    Type: String
+    Default: 'true'
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Description: Set to 'false' if the SES receipt rule set 'contract-analyzer' already exists
+
+  McpApiKey:
+    Type: String
+    Default: 'contract-analyzer-2024-secure-key'
+    NoEcho: true
+    Description: API key for MCP server authentication (X-API-Key header).
+
+# =============================================================================
+# Conditions
+# =============================================================================
+Conditions:
+  ShouldCreateSESIdentity: !Equals [!Ref CreateSESIdentity, 'true']
+  ShouldCreateReceiptRuleSet: !Equals [!Ref CreateReceiptRuleSet, 'true']
+
+# =============================================================================
+# Resources
+# =============================================================================
+Resources:
+
+  # ---------------------------------------------------------------------------
+  # SES Email Identity (Domain Verification) — skipped if already exists
+  # ---------------------------------------------------------------------------
+  SESEmailIdentity:
+    Type: AWS::SES::EmailIdentity
+    Condition: ShouldCreateSESIdentity
+    Properties:
+      EmailIdentity: !Ref EmailDomain
+
+  # ---------------------------------------------------------------------------
+  # SES Receipt Rule Set
+  # ---------------------------------------------------------------------------
+  SESReceiptRuleSet:
+    Type: AWS::SES::ReceiptRuleSet
+    Condition: ShouldCreateReceiptRuleSet
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RuleSetName: contract-analyzer
+
+  # ---------------------------------------------------------------------------
+  # S3 Bucket for Raw Email Storage
+  # ---------------------------------------------------------------------------
+  EmailBucket:
+    Type: AWS::S3::Bucket
+    DependsOn: EmailLambdaS3Permission
+    Properties:
+      BucketName: !Sub 'contract-analyzer-emails-${AWS::AccountId}-${AWS::Region}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: DeleteOldEmails
+            Status: Enabled
+            ExpirationInDays: 30
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      NotificationConfiguration:
+        LambdaConfigurations:
+          - Event: 's3:ObjectCreated:*'
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: 'incoming/'
+            Function: !GetAtt EmailLambdaFunction.Arn
+
+  # ---------------------------------------------------------------------------
+  # S3 Bucket Policy — SES PutObject + HTTPS-only enforcement
+  # ---------------------------------------------------------------------------
+  EmailBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref EmailBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowSESPuts
+            Effect: Allow
+            Principal:
+              Service: ses.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub '${EmailBucket.Arn}/incoming/*'
+            Condition:
+              StringEquals:
+                'aws:SourceAccount': !Ref 'AWS::AccountId'
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt EmailBucket.Arn
+              - !Sub '${EmailBucket.Arn}/*'
+            Condition:
+              Bool:
+                'aws:SecureTransport': 'false'
+
+  # ---------------------------------------------------------------------------
+  # Dead-Letter Queue (SQS) — captures Lambda invocation failures
+  # ---------------------------------------------------------------------------
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: contract-analyzer-email-dlq
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 300
+      KmsMasterKeyId: alias/aws/sqs
+
+  # ---------------------------------------------------------------------------
+  # CloudWatch Log Group for Lambda
+  # ---------------------------------------------------------------------------
+  EmailLambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: /aws/lambda/contract-analyzer-email-prod
+      RetentionInDays: 14
+
+  # ---------------------------------------------------------------------------
+  # IAM Role for Lambda (least-privilege)
+  # ---------------------------------------------------------------------------
+  EmailLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: contract-analyzer-email-lambda-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: EmailLambdaPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:aws:s3:::contract-analyzer-emails-${AWS::AccountId}-${AWS::Region}/incoming/*'
+              - Effect: Allow
+                Action:
+                  - ses:SendEmail
+                  - ses:SendRawEmail
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/contract-analyzer-email-prod:*'
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt DeadLetterQueue.Arn
+
+  # ---------------------------------------------------------------------------
+  # Lambda Function — email processing
+  # ---------------------------------------------------------------------------
+  EmailLambdaFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: EmailLambdaLogGroup
+    Properties:
+      FunctionName: contract-analyzer-email-prod
+      Runtime: python3.11
+      Handler: lambda_handler.handler
+      Code:
+        ZipFile: |
+          import json
+
+          def handler(event, context):
+              """Placeholder handler - deploy real code via update-function-code."""
+              return {
+                  "statusCode": 200,
+                  "body": "Placeholder - deploy real code via update-function-code"
+              }
+      Role: !GetAtt EmailLambdaRole.Arn
+      Timeout: 120
+      MemorySize: 512
+      DeadLetterConfig:
+        TargetArn: !GetAtt DeadLetterQueue.Arn
+      Environment:
+        Variables:
+          MCP_ENDPOINT: !Ref McpEndpoint
+          MCP_API_KEY: !Ref McpApiKey
+          EMAIL_BUCKET: !Sub 'contract-analyzer-emails-${AWS::AccountId}-${AWS::Region}'
+          REPLY_FROM: !Ref ReplyFromAddress
+
+  # ---------------------------------------------------------------------------
+  # Lambda Permission — allow S3 to invoke
+  # ---------------------------------------------------------------------------
+  EmailLambdaS3Permission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref EmailLambdaFunction
+      Action: lambda:InvokeFunction
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref 'AWS::AccountId'
+      SourceArn: !Sub 'arn:aws:s3:::contract-analyzer-emails-${AWS::AccountId}-${AWS::Region}'
+
+  # ---------------------------------------------------------------------------
+  # SES Receipt Rule — routes matching emails to S3
+  # ---------------------------------------------------------------------------
+  SESReceiptRule:
+    Type: AWS::SES::ReceiptRule
+    DependsOn:
+      - EmailBucketPolicy
+      - EmailLambdaS3Permission
+    Properties:
+      RuleSetName: contract-analyzer
+      Rule:
+        Name: contract-intake
+        Enabled: true
+        TlsPolicy: Require
+        Recipients:
+          - !Sub '${EmailRecipient}@${EmailDomain}'
+        Actions:
+          - S3Action:
+              BucketName: !Ref EmailBucket
+              ObjectKeyPrefix: 'incoming/'
+
+# =============================================================================
+# Outputs
+# =============================================================================
+Outputs:
+  MXRecord:
+    Description: MX record value to add to your DNS
+    Value: !Sub '10 inbound-smtp.${AWS::Region}.amazonaws.com'
+
+  TXTRecordName:
+    Description: TXT record name for SES domain verification
+    Value: !Sub '_amazonses.${EmailDomain}'
+
+  ReceiptRuleSetName:
+    Description: Name of the SES Receipt Rule Set
+    Value: contract-analyzer
+    Export:
+      Name: !Sub '${AWS::StackName}-ReceiptRuleSetName'
+
+  ReceiptRuleName:
+    Description: Name of the SES Receipt Rule
+    Value: contract-intake
+    Export:
+      Name: !Sub '${AWS::StackName}-ReceiptRuleName'
+
+  EmailBucketName:
+    Description: S3 bucket for incoming emails
+    Value: !Ref EmailBucket
+
+  EmailLambdaArn:
+    Description: ARN of the email processing Lambda function
+    Value: !GetAtt EmailLambdaFunction.Arn
+
+  DNSInstructions:
+    Description: Step-by-step DNS configuration instructions
+    Value: !Sub |
+      =====================================================
+      DNS CONFIGURATION REQUIRED
+      =====================================================
+
+      Complete the following steps to activate email receiving:
+
+      1. Add an MX record to your DNS for ${EmailDomain}:
+         Type:     MX
+         Name:     ${EmailDomain}
+         Value:    10 inbound-smtp.${AWS::Region}.amazonaws.com
+         TTL:      300
+
+      2. Add a TXT record for SES domain verification:
+         Type:     TXT
+         Name:     _amazonses.${EmailDomain}
+         Value:    (check SES console for verification token)
+         TTL:      300
+
+      3. Activate the receipt rule set in the SES console:
+         - Go to SES > Email receiving > Rule sets
+         - Select "contract-analyzer"
+         - Click "Set as active"
+
+      Note: Only one receipt rule set can be active at a time.
+      Activating this rule set will deactivate any currently active set.
+
+      Once complete, emails sent to ${EmailRecipient}@${EmailDomain}
+      will be processed by the contract analyzer.
+      =====================================================

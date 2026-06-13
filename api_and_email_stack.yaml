@@ -1,0 +1,354 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: 'API Gateway + Email Ingestion Pipeline for Contract Risk Analysis'
+
+Parameters:
+  MCPEndpoint:
+    Type: String
+    Default: http://aeaac719310e342aab2f3af4b86ec8ab-1681737310.eu-north-1.elb.amazonaws.com:8000/mcp
+    Description: MCP server endpoint URL (EKS internal DNS or public URL)
+
+  EmailDomain:
+    Type: String
+    Default: cloudageglobal.com
+    Description: Domain for receiving contract emails (must have MX records pointing to SES)
+
+  EmailRecipient:
+    Type: String
+    Default: contracts
+    Description: Email username prefix (full address will be <recipient>@<domain>)
+
+  ReplyFromAddress:
+    Type: String
+    Default: contracts@cloudageglobal.com
+    Description: Email address to send risk reports from (must be verified in SES)
+
+  Environment:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+    Description: Deployment environment
+
+  McpApiKey:
+    Type: String
+    Default: 'contract-analyzer-2024-secure-key'
+    NoEcho: true
+    Description: API key for MCP server authentication (X-API-Key header)
+
+Resources:
+  # ============================================================
+  # API GATEWAY + LAMBDA (REST API Channel)
+  # ============================================================
+
+  ApiLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'contract-analyzer-api-lambda-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+
+  ApiLambdaFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'contract-analyzer-api-${Environment}'
+      Runtime: python3.11
+      Handler: lambda_handler.handler
+      Code:
+        ZipFile: |
+          # Placeholder — deploy actual code via CI/CD or S3
+          # See api_gateway/lambda_handler.py for full implementation
+          def handler(event, context):
+              return {"statusCode": 200, "body": "Deploy api_gateway/lambda_handler.py"}
+      Role: !GetAtt ApiLambdaRole.Arn
+      Timeout: 60
+      MemorySize: 256
+      Environment:
+        Variables:
+          MCP_ENDPOINT: !Ref MCPEndpoint
+          MCP_API_KEY: !Ref McpApiKey
+      Tags:
+        - Key: Component
+          Value: contract-analyzer-api
+
+  ApiGateway:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Sub 'contract-analyzer-${Environment}'
+      Description: REST API for contract document submission and risk analysis
+      BinaryMediaTypes:
+        - application/pdf
+        - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+      EndpointConfiguration:
+        Types:
+          - REGIONAL
+
+  ApiGatewayAnalyzeResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref ApiGateway
+      ParentId: !GetAtt ApiGateway.RootResourceId
+      PathPart: analyze
+
+  ApiGatewayHealthResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref ApiGateway
+      ParentId: !GetAtt ApiGateway.RootResourceId
+      PathPart: health
+
+  ApiGatewayPostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref ApiGateway
+      ResourceId: !Ref ApiGatewayAnalyzeResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ApiLambdaFunction.Arn}/invocations'
+
+  ApiGatewayOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref ApiGateway
+      ResourceId: !Ref ApiGatewayAnalyzeResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ApiLambdaFunction.Arn}/invocations'
+
+  ApiGatewayGetHealthMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref ApiGateway
+      ResourceId: !Ref ApiGatewayHealthResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ApiLambdaFunction.Arn}/invocations'
+
+  ApiGatewayDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - ApiGatewayPostMethod
+      - ApiGatewayOptionsMethod
+      - ApiGatewayGetHealthMethod
+    Properties:
+      RestApiId: !Ref ApiGateway
+
+  ApiGatewayStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      RestApiId: !Ref ApiGateway
+      DeploymentId: !Ref ApiGatewayDeployment
+      StageName: !Ref Environment
+      MethodSettings:
+        - HttpMethod: '*'
+          ResourcePath: '/*'
+          ThrottlingBurstLimit: 50
+          ThrottlingRateLimit: 100
+
+  ApiLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ApiLambdaFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiGateway}/*'
+
+  # ============================================================
+  # EMAIL INGESTION (SES → S3 → Lambda)
+  # ============================================================
+
+  EmailBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub 'contract-analyzer-emails-${AWS::AccountId}-${AWS::Region}'
+      LifecycleConfiguration:
+        Rules:
+          - Id: DeleteOldEmails
+            Status: Enabled
+            ExpirationInDays: 30
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Component
+          Value: contract-analyzer-email
+
+  EmailBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref EmailBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowSESPuts
+            Effect: Allow
+            Principal:
+              Service: ses.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub '${EmailBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                'aws:Referer': !Ref 'AWS::AccountId'
+
+  EmailLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'contract-analyzer-email-lambda-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: EmailLambdaPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource: !Sub '${EmailBucket.Arn}/*'
+              - Effect: Allow
+                Action:
+                  - ses:SendEmail
+                  - ses:SendRawEmail
+                Resource: '*'
+
+  EmailLambdaFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'contract-analyzer-email-${Environment}'
+      Runtime: python3.11
+      Handler: lambda_handler.handler
+      Code:
+        ZipFile: |
+          # Placeholder — deploy actual code via CI/CD or S3
+          # See email_ingestion/lambda_handler.py for full implementation
+          def handler(event, context):
+              return {"statusCode": 200, "body": "Deploy email_ingestion/lambda_handler.py"}
+      Role: !GetAtt EmailLambdaRole.Arn
+      Timeout: 120
+      MemorySize: 512
+      Environment:
+        Variables:
+          MCP_ENDPOINT: !Ref MCPEndpoint
+          MCP_API_KEY: !Ref McpApiKey
+          EMAIL_BUCKET: !Ref EmailBucket
+          REPLY_FROM: !Ref ReplyFromAddress
+      Tags:
+        - Key: Component
+          Value: contract-analyzer-email
+
+  EmailLambdaS3Permission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref EmailLambdaFunction
+      Action: lambda:InvokeFunction
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref 'AWS::AccountId'
+      SourceArn: !GetAtt EmailBucket.Arn
+
+  # S3 notification to trigger Lambda on new email objects
+  # Note: SES receipt rule must be configured separately (see Outputs)
+
+  # ============================================================
+  # CLOUDWATCH LOG GROUPS
+  # ============================================================
+
+  ApiLambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/contract-analyzer-api-${Environment}'
+      RetentionInDays: 14
+
+  EmailLambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/contract-analyzer-email-${Environment}'
+      RetentionInDays: 14
+
+Outputs:
+  ApiEndpoint:
+    Description: REST API endpoint for contract submission
+    Value: !Sub 'https://${ApiGateway}.execute-api.${AWS::Region}.amazonaws.com/${Environment}/analyze'
+    Export:
+      Name: !Sub '${AWS::StackName}-ApiEndpoint'
+
+  HealthEndpoint:
+    Description: Health check endpoint
+    Value: !Sub 'https://${ApiGateway}.execute-api.${AWS::Region}.amazonaws.com/${Environment}/health'
+    Export:
+      Name: !Sub '${AWS::StackName}-HealthEndpoint'
+
+  EmailBucketName:
+    Description: S3 bucket for incoming emails
+    Value: !Ref EmailBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-EmailBucket'
+
+  EmailAddress:
+    Description: Email address for contract submission (configure MX records)
+    Value: !Sub '${EmailRecipient}@${EmailDomain}'
+
+  EmailLambdaArn:
+    Description: Email processing Lambda ARN (use in SES receipt rule)
+    Value: !GetAtt EmailLambdaFunction.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-EmailLambdaArn'
+
+  SESReceiptRuleInstructions:
+    Description: Manual step - create SES receipt rule
+    Value: !Sub |
+      To complete email setup:
+      1. Verify domain '${EmailDomain}' in SES
+      2. Add MX record: 10 inbound-smtp.${AWS::Region}.amazonaws.com
+      3. Create SES Receipt Rule Set (if not exists):
+         aws ses create-receipt-rule-set --rule-set-name contract-analyzer
+      4. Create Receipt Rule:
+         aws ses create-receipt-rule --rule-set-name contract-analyzer --rule '{
+           "Name": "contract-intake",
+           "Enabled": true,
+           "Recipients": ["${EmailRecipient}@${EmailDomain}"],
+           "Actions": [{
+             "S3Action": {
+               "BucketName": "${EmailBucket}",
+               "ObjectKeyPrefix": "incoming/"
+             }
+           }]
+         }'
+      5. Activate rule set:
+         aws ses set-active-receipt-rule-set --rule-set-name contract-analyzer
+      6. Add S3 event notification to trigger Lambda:
+         (configured via NotificationConfiguration on the bucket)

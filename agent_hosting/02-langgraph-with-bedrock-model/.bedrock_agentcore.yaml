@@ -1,0 +1,31 @@
+default_agent: langgraph_agent
+agents:
+  langgraph_agent:
+    name: langgraph_agent
+    entrypoint: langgraph_bedrock.py
+    platform: linux/arm64
+    container_runtime: none
+    aws:
+      execution_role: arn:aws:iam::715840489033:role/AmazonBedrockAgentCoreSDKRuntime-eu-north-1-2292fc8165
+      execution_role_auto_create: false
+      account: '715840489033'
+      region: eu-north-1
+      ecr_repository: 715840489033.dkr.ecr.eu-north-1.amazonaws.com/bedrock-agentcore-langgraph_agent
+      ecr_auto_create: false
+      network_configuration:
+        network_mode: PUBLIC
+      protocol_configuration:
+        server_protocol: HTTP
+      observability:
+        enabled: true
+    bedrock_agentcore:
+      agent_id: langgraph_agent-0FkbUA2TUa
+      agent_arn: arn:aws:bedrock-agentcore:eu-north-1:715840489033:runtime/langgraph_agent-0FkbUA2TUa
+      agent_session_id: null
+    codebuild:
+      project_name: bedrock-agentcore-langgraph_agent-builder
+      execution_role: arn:aws:iam::715840489033:role/AmazonBedrockAgentCoreSDKCodeBuild-eu-north-1-2292fc8165
+      source_bucket: bedrock-agentcore-codebuild-sources-715840489033-eu-north-1
+    authorizer_configuration: null
+    request_header_configuration: null
+    oauth_configuration: null

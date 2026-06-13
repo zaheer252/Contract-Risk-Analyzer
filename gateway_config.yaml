@@ -1,0 +1,95 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Bedrock AgentCore Gateway Configuration for MCP Server'
+
+Parameters:
+  GatewayName:
+    Type: String
+    Default: MCP-Server
+    Description: Name of the Bedrock AgentCore Gateway
+  
+  MCPEndpoint:
+    Type: String
+    Default: http://mcp-server.bedrock-agentcore.svc.cluster.local:8000/mcp
+    Description: The MCP server endpoint URL (EKS internal service DNS)
+  
+  Region:
+    Type: String
+    Default: eu-north-1
+    Description: AWS region for the gateway
+
+Resources:
+  # IAM Role for Bedrock AgentCore Gateway
+  BedrockAgentCoreGatewayRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: bedrock-agentcore-gateway-mcp-server-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: bedrock-agentcore.amazonaws.com
+            Action: sts:AssumeRole
+      Tags:
+        - Key: Component
+          Value: bedrock-agentcore-gateway
+        - Key: Gateway
+          Value: !Ref GatewayName
+
+  # IAM Policy for Gateway Operations
+  BedrockAgentCoreGatewayPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: bedrock-agentcore-gateway-mcp-server-policy
+      Roles:
+        - !Ref BedrockAgentCoreGatewayRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - bedrock-agentcore:InvokeAgentRuntime
+              - bedrock-agentcore:InvokeGateway
+              - bedrock:InvokeModel
+            Resource: '*'
+          - Effect: Allow
+            Action:
+              - logs:CreateLogGroup
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+            Resource: !Sub 'arn:${AWS::Partition}:logs:${Region}:${AWS::AccountId}:*'
+
+  # CloudWatch Log Group for Gateway
+  BedrockAgentCoreGatewayLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: /aws/bedrock-agentcore/gateway/mcp-server
+      RetentionInDays: 7
+
+Outputs:
+  GatewayConfiguration:
+    Description: Bedrock AgentCore Gateway Configuration
+    Value: !Sub |
+      Gateway Name: ${GatewayName}
+      Target Type: MCP server
+      MCP Endpoint: ${MCPEndpoint}
+      MCP Listing Mode: Default
+      Auth Type: IAM Role
+      Region: ${Region}
+      VPC Security: None
+    Export:
+      Name: !Sub '${AWS::StackName}-GatewayConfig'
+
+  GatewayRoleArn:
+    Description: ARN of the Gateway IAM Role
+    Value: !GetAtt BedrockAgentCoreGatewayRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-RoleArn'
+
+  LogGroupName:
+    Description: CloudWatch Log Group for Gateway
+    Value: !Ref BedrockAgentCoreGatewayLogGroup
+    Export:
+      Name: !Sub '${AWS::StackName}-LogGroup'

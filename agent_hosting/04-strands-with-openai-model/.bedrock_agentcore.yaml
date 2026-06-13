@@ -1,0 +1,31 @@
+default_agent: strands_openai_agent
+agents:
+  strands_openai_agent:
+    name: strands_openai_agent
+    entrypoint: strands_agents_openai.py
+    platform: linux/arm64
+    container_runtime: docker
+    aws:
+      execution_role: arn:aws:iam::715840489033:role/AmazonBedrockAgentCoreSDKRuntime-eu-north-1-aeccffb574
+      execution_role_auto_create: false
+      account: '715840489033'
+      region: eu-north-1
+      ecr_repository: 715840489033.dkr.ecr.eu-north-1.amazonaws.com/bedrock-agentcore-strands_openai_agent
+      ecr_auto_create: false
+      network_configuration:
+        network_mode: PUBLIC
+      protocol_configuration:
+        server_protocol: HTTP
+      observability:
+        enabled: true
+    bedrock_agentcore:
+      agent_id: null
+      agent_arn: null
+      agent_session_id: null
+    codebuild:
+      project_name: null
+      execution_role: null
+      source_bucket: null
+    authorizer_configuration: null
+    request_header_configuration: null
+    oauth_configuration: null

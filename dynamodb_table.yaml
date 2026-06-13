@@ -1,0 +1,122 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'DynamoDB table for Contract Risk Analysis results — optimized for QuickSight/Redshift export'
+
+Parameters:
+  TableName:
+    Type: String
+    Default: contract-risk-analyses
+    Description: Name of the DynamoDB table
+
+  Environment:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+
+Resources:
+  ContractAnalysisTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Ref TableName
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      # Primary key: analysis_id (unique per analysis)
+      AttributeDefinitions:
+        - AttributeName: analysis_id
+          AttributeType: S
+        - AttributeName: date_partition
+          AttributeType: S
+        - AttributeName: timestamp
+          AttributeType: S
+        - AttributeName: risk_level
+          AttributeType: S
+      KeySchema:
+        - AttributeName: analysis_id
+          KeyType: HASH
+      # GSI for time-range queries (dashboard: "show me last month's analyses")
+      GlobalSecondaryIndexes:
+        - IndexName: by-date
+          KeySchema:
+            - AttributeName: date_partition
+              KeyType: HASH
+            - AttributeName: timestamp
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        # GSI for risk-level queries (dashboard: "show all critical contracts")
+        - IndexName: by-risk-level
+          KeySchema:
+            - AttributeName: risk_level
+              KeyType: HASH
+            - AttributeName: timestamp
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      # Enable DynamoDB export to S3 for Athena/QuickSight
+      Tags:
+        - Key: Component
+          Value: contract-analyzer
+        - Key: Environment
+          Value: !Ref Environment
+
+  # S3 bucket for DynamoDB exports (Athena/QuickSight integration)
+  ExportBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub 'contract-analyses-export-${AWS::AccountId}-${AWS::Region}'
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireOldExports
+            Status: Enabled
+            ExpirationInDays: 90
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Component
+          Value: contract-analyzer-export
+
+Outputs:
+  TableName:
+    Description: DynamoDB table name
+    Value: !Ref ContractAnalysisTable
+    Export:
+      Name: !Sub '${AWS::StackName}-TableName'
+
+  TableArn:
+    Description: DynamoDB table ARN
+    Value: !GetAtt ContractAnalysisTable.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-TableArn'
+
+  ExportBucketName:
+    Description: S3 bucket for DynamoDB exports (use with Athena/QuickSight)
+    Value: !Ref ExportBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-ExportBucket'
+
+  QuickSightPipeline:
+    Description: Instructions to connect to QuickSight
+    Value: !Sub |
+      To connect DynamoDB → QuickSight:
+      1. Export table to S3:
+         aws dynamodb export-table-to-point-in-time \
+           --table-arn ${ContractAnalysisTable.Arn} \
+           --s3-bucket ${ExportBucket} \
+           --s3-prefix exports/ \
+           --export-format DYNAMODB_JSON
+      2. Create Athena table over the S3 export
+      3. Add Athena as QuickSight data source
+      4. Build dashboards (risk trends, contract type breakdown, severity heatmap)

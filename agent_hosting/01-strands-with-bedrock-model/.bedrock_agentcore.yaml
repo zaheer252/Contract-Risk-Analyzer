@@ -1,0 +1,31 @@
+default_agent: strands_agent
+agents:
+  strands_agent:
+    name: strands_agent
+    entrypoint: strands_agents.py
+    platform: linux/arm64
+    container_runtime: none
+    aws:
+      execution_role: arn:aws:iam::715840489033:role/AmazonBedrockAgentCoreSDKRuntime-eu-north-1-f56a786866
+      execution_role_auto_create: false
+      account: '715840489033'
+      region: eu-north-1
+      ecr_repository: 715840489033.dkr.ecr.eu-north-1.amazonaws.com/bedrock-agentcore-strands_agent
+      ecr_auto_create: false
+      network_configuration:
+        network_mode: PUBLIC
+      protocol_configuration:
+        server_protocol: HTTP
+      observability:
+        enabled: true
+    bedrock_agentcore:
+      agent_id: strands_agent-3ZhaUTD7Oy
+      agent_arn: arn:aws:bedrock-agentcore:eu-north-1:715840489033:runtime/strands_agent-3ZhaUTD7Oy
+      agent_session_id: null
+    codebuild:
+      project_name: bedrock-agentcore-strands_agent-builder
+      execution_role: arn:aws:iam::715840489033:role/AmazonBedrockAgentCoreSDKCodeBuild-eu-north-1-f56a786866
+      source_bucket: bedrock-agentcore-codebuild-sources-715840489033-eu-north-1
+    authorizer_configuration: null
+    request_header_configuration: null
+    oauth_configuration: null
